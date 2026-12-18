@@ -12,11 +12,13 @@
     ./modules/locale.nix
     ./modules/desktop.nix
     ./modules/audio.nix
+    ./modules/airplay-audio.nix
     ./modules/bluetooth.nix
     ./modules/fonts.nix
     ./modules/users.nix
     ./modules/plover.nix
     ./modules/packages.nix
+    ./modules/iiko.nix
     ./modules/flatpak.nix
     ./modules/vboard.nix
     ./modules/keyring.nix
@@ -51,6 +53,12 @@
   ];
 
   nixpkgs.config.allowUnfree = true;
+
+  # emSign ECC Root CA - G3 was removed from NSS upstream and is no longer
+  # present in nixpkgs' CA bundle, so only blacklist roots still in the bundle.
+  security.pki.caCertificateBlacklist = [
+    "Comodo AAA Services root"
+  ];
 
   # Root, home, and nix share one Btrfs filesystem; scrub it once monthly.
   services.btrfs.autoScrub = {

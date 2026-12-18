@@ -69,7 +69,7 @@
     ${pkgs.kmod}/bin/modprobe hid_sensor_prox || true
     ${pkgs.kmod}/bin/modprobe hid_sensor_magn_3d || true
     ${pkgs.kmod}/bin/modprobe hid_sensor_custom_intel_hinge || true
-    sleep 1
+    ${pkgs.coreutils}/bin/sleep 1
     ${pkgs.systemd}/bin/systemctl restart iio-sensor-proxy
   '';
 }

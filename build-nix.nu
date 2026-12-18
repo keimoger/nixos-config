@@ -111,9 +111,9 @@ def copy-back-outputs [ssh_host: string, remote_port: int, built_drv: string, ou
 }
 
 def build-remote [] {
-    let remote_addr = '192.168.8.16'
+    let remote_addr = 'gaming.gsp'
     let remote_port = 2222
-    let ssh_host = $"builder@($remote_addr)"
+    let ssh_host = $"keimoger@($remote_addr)"
     let host = (hostname)
     mkdir build-logs
     let build_log = "build-logs/remote-build.log"
@@ -174,6 +174,7 @@ def build-heavy [] {
     # can make the final local phase rebuild the entire patched derivation,
     # defeating the remote build.
     let heavy_packages = [
+        { pkg: "linuxPackages_latest.kernel", outputs: "*" } # hardware-configuration.nix selects this kernel; build the kernel and module outputs on the remote builder
         { pkg: "kdePackages.kwin", outputs: "*" } # touchpad.nix: gesture threshold/distance patches
         { pkg: "libinput", outputs: "*" } # touchpad.nix: touchpad rotation + macos cursor accel patches
         { pkg: "kdePackages.plasma-workspace", outputs: "*" } # touch-mode-ui.nix: systray tabletmode patch -- other local builds need its "dev" output, see comment above
@@ -183,9 +184,9 @@ def build-heavy [] {
         { pkg: "kdePackages.breeze", outputs: "*" } # touch-mode-ui.nix: decoration + kstyle tabletmode patches
     ]
 
-    let remote_addr = '192.168.8.16'
+    let remote_addr = 'gaming.gsp'
     let remote_port = 2222
-    let ssh_host = $"builder@($remote_addr)"
+    let ssh_host = $"keimoger@($remote_addr)"
     let host = (hostname)
     mkdir build-logs
 

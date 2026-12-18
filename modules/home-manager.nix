@@ -13,6 +13,31 @@
     {
       imports = [ inputs.plasma-manager.homeModules.plasma-manager ];
 
+      # Keep the local Python entry point tied to the active
+      # generation instead of a manually created store symlink.
+      home.file.".local/bin/python".source = "${pkgs.python312}/bin/python3.12";
+
+      # Preserve unrelated rules, including ones created later in the GUI.
+      home.activation.vboardRuleOrder = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        rule=225656f8-2e99-409d-9437-6a4461cbf8d4
+        order=$(${pkgs.kdePackages.kconfig}/bin/kreadconfig6 --file kwinrulesrc --group General --key Order --default "")
+        if [[ ",$order," != *",$rule,"* ]]; then
+          run ${pkgs.kdePackages.kconfig}/bin/kwriteconfig6 --file kwinrulesrc --group General --key Order "$rule''${order:+,$order}"
+        fi
+      '';
+
+      xdg.desktopEntries.libreoffice-draw-eps = {
+        name = "LibreOffice Draw (EPS)";
+        genericName = "Vector Graphics Viewer";
+        comment = "Open EPS and PostScript files in LibreOffice Draw";
+        exec = "${pkgs.libreoffice}/bin/libreoffice --draw %F";
+        icon = "libreoffice-draw";
+        terminal = false;
+        categories = [ "Graphics" "Viewer" ];
+        mimeType = [ "application/postscript" "image/x-eps" "application/eps" ];
+        settings.StartupNotify = "true";
+      };
+
       # Plasma 6 rejects Home Manager's usual /nix/store symlinks for QML
       # splash files as path traversal.  Copy the theme files as regular
       # files during activation instead.
@@ -37,6 +62,31 @@
 
       programs.plasma = {
         enable = true;
+
+        configFile."kwinrulesrc"."225656f8-2e99-409d-9437-6a4461cbf8d4" = {
+          Description = "Settings for io.github.archisman-panigrahi.vboard";
+          above = true;
+          aboverule = 3;
+          wmclass = "io.github.archisman-panigrahi.vboard";
+          wmclassmatch = 1;
+        };
+
+        # Keep the existing power policy while allowing PowerDevil to own
+        # any device-specific settings we have not explicitly configured.
+        configFile."powerdevilrc" = {
+          "AC/Performance".PowerProfile = "performance";
+          "Battery/Display".DimDisplayIdleTimeoutSec = 60;
+          "Battery/Performance".PowerProfile = "power-saver";
+          BatteryManagement = {
+            BatteryCriticalLevel = 3;
+            BatteryLowLevel = 20;
+          };
+          "LowBattery/Display" = {
+            DimDisplayIdleTimeoutSec = 30;
+            TurnOffDisplayIdleTimeoutWhenLockedSec = 20;
+          };
+          "LowBattery/Performance".PowerProfile = "power-saver";
+        };
 
         workspace.splashScreen = {
           engine = "KSplashQML";
@@ -263,13 +313,15 @@
           ];
         };
 
-        # Krohnkite dynamic-tiling KWin script -- "krohnkiteEnabled" is
+        # Krohnkite dynamic-tiling KWin script, kept installed but disabled
+        # so it can be re-enabled without reinstalling or restoring config.
+        # "krohnkiteEnabled" is
         # its KPlugin.Id (res/metadata.json) with "Enabled" appended,
         # same convention plasma-manager itself uses for Polonium
         # (Plugins.poloniumEnabled in kwin.nix). No typed plasma-manager
         # option exists for Krohnkite specifically, hence the raw
         # configFile escape hatch.
-        configFile."kwinrc"."Plugins"."krohnkiteEnabled" = true;
+        configFile."kwinrc"."Plugins"."krohnkiteEnabled" = false;
 
         # List order sets which layout is default/first (kxkbrc
         # LayoutList). Was ru,us — ru being first meant a fresh login
@@ -295,6 +347,11 @@
         # it patches this one key in ~/.config/plasmaparc without
         # touching the unrelated mic-mute settings already stored there.
         configFile."plasmaparc"."General"."VolumeStep" = 1;
+
+        # The internal display's panel should auto-hide in both normal and
+        # tablet modes. Panel 49 is the laptop panel; Panel 82 is the
+        # external display and keeps its separate visibility behavior.
+        configFile."plasmashellrc"."PlasmaViews/Panel 49"."panelVisibility" = 1;
 
         # Touchpad scroll was rough/jumpy -- root cause found in
         # ~/.config/kcminputrc: ScrollFactor was 4 for this exact
@@ -338,7 +395,7 @@
       # Plugins entry above). Installed per-user rather than system-wide
       # since KWin runs in this user's own session and already picks up
       # share/kwin/scripts from the user's home-manager profile.
-      home.packages = [ pkgs.kdePackages.krohnkite ];
+      home.packages = [ pkgs.kdePackages.krohnkite pkgs.aria2 ];
 
       # google-chrome's actual Wayland/scroll-smoothing flags live on the
       # package itself now (modules/users.nix, commandLineArgs override)
@@ -442,6 +499,10 @@
         with open(path) as f:
             text = f.read()
 
+        # NixOS already starts the agent. Its own autostart option writes
+        # per-user links to a specific store version, shadowing upgrades.
+        text = re.sub(r"(?m)^launch_at_login = true$", "launch_at_login = false", text)
+
         device = 'direct:046d:b042:serial:2543apyjhv18'
         shortcuts = {
             "Up": "Switch One Desktop Down",
@@ -451,6 +512,9 @@
             "Click": "Grid View",
         }
 
+        # A newly installed profile may not have paired this mouse yet.
+        if f'[devices."{device}"]' not in text:
+            shortcuts = {}
         for direction, shortcut in shortcuts.items():
             header = f'[devices."{device}".bindings.GestureButton.{direction}]'
             line = (

@@ -5,8 +5,10 @@
   virtualisation.libvirtd.enable = true;
   programs.virt-manager.enable = true;
   virtualisation.spiceUSBRedirection.enable = true;
+  virtualisation.docker.enable = true;
 
   users.users.keimoger.extraGroups = lib.mkAfter [
+    "docker"
     "libvirtd"
     "kvm"
   ];

@@ -1,5 +1,21 @@
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 let
+  solidcraft = let
+    pname = "solidcraft";
+    version = "0.67.0";
+    src = pkgs.fetchurl {
+      url = "https://github.com/tangency-labs/solidcraft/releases/download/v${version}/solidcraft-linux-x86_64.AppImage";
+      hash = "sha256-f1kEg3XXTs8p9vOIERtdRCp4t0RtV8ESh8AXikeRz7k=";
+    };
+    contents = pkgs.appimageTools.extractType2 { inherit pname version src; };
+  in pkgs.appimageTools.wrapType2 {
+    inherit pname version src;
+    extraInstallCommands = ''
+      install -Dm644 ${contents}/io.tangencylabs.solidcraft.desktop $out/share/applications/io.tangencylabs.solidcraft.desktop
+      install -Dm644 ${contents}/io.tangencylabs.solidcraft.png $out/share/pixmaps/io.tangencylabs.solidcraft.png
+    '';
+  };
+
   orcaSlicerNightly = pkgs.writeShellScriptBin "orca-slicer-nightly" ''
     exec ${pkgs.flatpak}/bin/flatpak run \
       --env=LANG=en_US.UTF-8 \
@@ -56,6 +72,13 @@ let
 
 in
 {
+  # Open-source userspace driver for 3Dconnexion SpaceMouse devices.
+  # NixOS provides the systemd service and device access rules.
+  hardware.spacenavd.enable = true;
+  # Lychee reads joystick events directly alongside spacenavd clients.
+  environment.etc."spnavrc".text = "grab = false\n";
+  systemd.services.spacenavd.restartTriggers = [ config.environment.etc."spnavrc".source ];
+
   services.printing.enable = true;
 
   # fwupd-refresh calls fwupdmgr, which asks PolicyKit for authorization.
@@ -136,12 +159,14 @@ in
     sbctl
     git
     gh
+    nodejs
     codex
     helix
     nixd
     nixfmt
     carapace
     openlogi
+    spnavcfg
     btop
     anydesk
     nix-output-monitor
@@ -149,15 +174,21 @@ in
     bun
     pkgs.bubblewrap
     android-studio
+    android-tools
     (import ./lycheeslicer-launcher.nix { inherit pkgs; })
     tree
     vlc
+    wl-clipboard
     openscad
     drawio
     rnote
     orcaSlicerNightly
     freecad
+    solidcraft
+    uvtools
     discord
+    pkgs.rustdesk
+    winbox
   ];
 
   # btop's own "show_cpu_watts" (on by default) reads

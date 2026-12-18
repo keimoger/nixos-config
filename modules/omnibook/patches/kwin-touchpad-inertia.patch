@@ -128,17 +128,17 @@
 +    m_kineticInjecting = true;
 +    if (std::abs(m_kineticVelocityY) > kineticStop) {
 +        processAxis(PointerAxis::Vertical, m_kineticVelocityY, 0,
-+                    PointerAxisSource::Continuous, m_kineticInverted, m_kineticLastTime, m_kineticDevice);
++                    PointerAxisSource::Continuous, m_kineticInverted, false, m_kineticLastTime, m_kineticDevice);
 +    }
 +    if (std::abs(m_kineticVelocityX) > kineticStop) {
 +        processAxis(PointerAxis::Horizontal, m_kineticVelocityX, 0,
-+                    PointerAxisSource::Continuous, m_kineticInverted, m_kineticLastTime, m_kineticDevice);
++                    PointerAxisSource::Continuous, m_kineticInverted, false, m_kineticLastTime, m_kineticDevice);
 +    }
 +    m_kineticInjecting = false;
 +}
 +
  void PointerInputRedirection::processAxis(PointerAxis axis, qreal delta, qint32 deltaV120,
-                                           PointerAxisSource source, bool inverted, std::chrono::microseconds time, InputDevice *device)
+                                           PointerAxisSource source, bool inverted, bool autoscroll, std::chrono::microseconds time, InputDevice *device)
  {
 +    if (!m_kineticInjecting) {
 +        if (source == PointerAxisSource::Finger && device) {

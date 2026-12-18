@@ -1,0 +1,471 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7a3f8b5..cc0a699 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -4,7 +4,7 @@ version = "0.1.0"
+ edition = "2024"
+ 
+ [lib]
+-crate-type = ["cdylib"]
++crate-type = ["cdylib", "rlib"]
+ # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+ 
+ [dependencies]
+diff --git a/src/bin/pam-any-worker.rs b/src/bin/pam-any-worker.rs
+new file mode 100644
+index 0000000..efca142
+--- /dev/null
++++ b/src/bin/pam-any-worker.rs
+@@ -0,0 +1,88 @@
++use std::ffi::{CStr, CString};
++use std::io::{BufRead, BufReader, BufWriter, Write};
++
++use pam::{Client, Conversation};
++use pam_any::worker_protocol::{WorkerMessage, WorkerReply};
++
++struct WorkerConversation {
++    user: String,
++    reader: BufReader<std::io::Stdin>,
++    writer: BufWriter<std::io::Stdout>,
++    next_request_id: u64,
++}
++
++impl WorkerConversation {
++    fn send(&mut self, message: &WorkerMessage) -> Result<(), ()> {
++        serde_json::to_writer(&mut self.writer, message).map_err(|_| ())?;
++        self.writer.write_all(b"\n").map_err(|_| ())?;
++        self.writer.flush().map_err(|_| ())
++    }
++}
++
++impl Conversation for WorkerConversation {
++    fn prompt_echo(&mut self, _message: &CStr) -> Result<CString, ()> {
++        CString::new(self.user.as_str()).map_err(|_| ())
++    }
++
++    fn prompt_blind(&mut self, message: &CStr) -> Result<CString, ()> {
++        let request_id = self.next_request_id;
++        self.next_request_id += 1;
++        self.send(&WorkerMessage::PromptBlind {
++            request_id,
++            message: message.to_str().map_err(|_| ())?.to_owned(),
++        })?;
++
++        let mut line = String::new();
++        if self.reader.read_line(&mut line).map_err(|_| ())? == 0 {
++            return Err(());
++        }
++        let reply: WorkerReply = serde_json::from_str(&line).map_err(|_| ())?;
++        if reply.request_id != request_id {
++            return Err(());
++        }
++        CString::new(reply.response.ok_or(())?).map_err(|_| ())
++    }
++
++    fn info(&mut self, message: &CStr) {
++        if let Ok(message) = message.to_str() {
++            let _ = self.send(&WorkerMessage::Info {
++                message: message.to_owned(),
++            });
++        }
++    }
++
++    fn error(&mut self, message: &CStr) {
++        if let Ok(message) = message.to_str() {
++            let _ = self.send(&WorkerMessage::Error {
++                message: message.to_owned(),
++            });
++        }
++    }
++}
++
++fn main() {
++    let mut args = std::env::args().skip(1);
++    let (Some(service), Some(user), Some(_display_name)) =
++        (args.next(), args.next(), args.next())
++    else {
++        std::process::exit(2);
++    };
++
++    let success = {
++        let conversation = WorkerConversation {
++            user,
++            reader: BufReader::new(std::io::stdin()),
++            writer: BufWriter::new(std::io::stdout()),
++            next_request_id: 1,
++        };
++        let Ok(mut client) = Client::with_conversation(&service, conversation) else {
++            std::process::exit(2);
++        };
++        client.authenticate().is_ok()
++    };
++
++    let mut writer = BufWriter::new(std::io::stdout());
++    let _ = serde_json::to_writer(&mut writer, &WorkerMessage::Result { success });
++    let _ = writer.write_all(b"\n");
++    let _ = writer.flush();
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 1da1246..e72cdd8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,26 +1,23 @@
+ use std::collections::HashMap;
+ use std::ffi::CStr;
++use std::io::{BufRead, BufReader, Write};
++use std::os::unix::process::CommandExt;
++use std::process::{Child, ChildStdin, Command, Stdio};
+ use std::sync::{Arc, Mutex};
+-use std::sync::mpsc::channel;
+-use std::thread;
++use std::thread::{self, JoinHandle};
+ 
+-use pam::{Client, PamResult};
+-use pam_bindings::constants::{PamFlag, PamResultCode};
++use pam_bindings::constants::PamFlag;
+ use pam_bindings::constants::PamResultCode::{PAM_AUTH_ERR, PAM_SUCCESS};
+ use pam_bindings::conv::Conv;
+ use pam_bindings::module::{PamHandle, PamHooks};
+ use pam_bindings::pam_try;
+-use crate::mode::Mode;
+-use serde::{Serialize, Deserialize};
++use serde::{Deserialize, Serialize};
+ 
+-use crate::pam_any_conversation::PamAnyConversation;
+-use crate::un_hide_input::un_hide_input;
+-use crate::unsafe_send::UnsafeSend;
++use crate::mode::Mode;
++use crate::worker_protocol::{WorkerMessage, WorkerReply};
+ 
+-mod pam_any_conversation;
+-mod unsafe_send;
++pub mod worker_protocol;
+ mod mode;
+-mod un_hide_input;
+ 
+ struct PamAny;
+ pam_bindings::pam_hooks!(PamAny);
+@@ -29,73 +26,248 @@ pam_bindings::pam_hooks!(PamAny);
+ struct Input {
+     mode: Mode,
+     modules: HashMap<String, String>,
++    worker_path: String,
++}
++
++enum Event {
++    WorkerMessage { worker_id: usize, message: WorkerMessage },
++    WorkerClosed { worker_id: usize },
++}
++
++struct Worker {
++    id: usize,
++    display_name: String,
++    child: Child,
++    stdin: Arc<Mutex<ChildStdin>>,
++    reader: Option<JoinHandle<()>>,
++    complete: bool,
+ }
+ 
+ impl PamHooks for PamAny {
+-    fn sm_authenticate(pamh: &mut PamHandle, args: Vec<&CStr>, _flags: PamFlag) -> PamResultCode {
+-        let arg_string = args.iter().map(|s| s.to_str().unwrap()).collect::<Vec<_>>().join(" ");
+-        // println!("Input: {}", arg_string);
+-        let input = pam_try!(serde_json::from_str::<Input>(&arg_string).map_err(|_e| PAM_AUTH_ERR));
+-        // println!("Input: {:#?}", input);
++    fn sm_authenticate(pamh: &mut PamHandle, args: Vec<&CStr>, _flags: PamFlag) -> pam_bindings::constants::PamResultCode {
++        let arg_string = args
++            .iter()
++            .map(|s| s.to_str().unwrap_or_default())
++            .collect::<Vec<_>>()
++            .join(" ");
++        let Input {
++            mode,
++            modules,
++            worker_path,
++        } = pam_try!(serde_json::from_str::<Input>(&arg_string).map_err(|_| PAM_AUTH_ERR));
+ 
++        if modules.is_empty() || worker_path.is_empty() {
++            return PAM_AUTH_ERR;
++        }
++        let user = pam_try!(pamh.get_user(None));
+         let conv = match pamh.get_item::<Conv>() {
+             Ok(Some(conv)) => conv,
+-            Ok(None) => todo!(),
+-            Err(err) => {
+-                println!("Couldn't get pam_conv");
+-                return err;
+-            }
++            Ok(None) => return PAM_AUTH_ERR,
++            Err(err) => return err,
+         };
+-        let conv = Arc::new(Mutex::new(UnsafeSend { conv }));
+-        let user = pam_try!(pamh.get_user(None));
+ 
+-        let (tx, rx) = channel::<PamResult<()>>();
+-        let _handles = input.modules.iter().map(|(service, service_display_name)| {
+-            let service = service.to_owned();
+-            let tx = tx.clone();
+-            let conv = conv.clone();
+-            let user = user.clone();
+-            let service_display_name = service_display_name.to_owned();
+-            thread::spawn(move || {
+-                let mut client = Client::with_conversation(
+-                    &service,
+-                    PamAnyConversation { service_display_name, user, conv },
+-                ).unwrap();
+-                let result = client.authenticate();
+-                let _ = tx.send(result);
+-            })
+-        }).collect::<Vec<_>>();
+-        match input.mode {
+-            Mode::One => {
+-                let mut failed_modules = 0;
+-                for result in rx {
+-                    if result.is_ok() {
+-                        un_hide_input().unwrap();
+-                        return PAM_SUCCESS;
+-                    } else {
+-                        failed_modules += 1;
+-                        if failed_modules == input.modules.len() {
+-                            return PAM_AUTH_ERR;
+-                        }
+-                    }
++        let (tx, rx) = crossbeam_channel::unbounded::<Event>();
++        let mut workers = Vec::with_capacity(modules.len());
++        for (id, (service, display_name)) in modules.into_iter().enumerate() {
++            match spawn_worker(
++                id,
++                service,
++                display_name,
++                &worker_path,
++                &user,
++                tx.clone(),
++            ) {
++                Ok(worker) => workers.push(worker),
++                Err(()) => {
++                    stop_workers(&mut workers);
++                    return PAM_AUTH_ERR;
+                 }
+-                PAM_AUTH_ERR
+             }
+-            Mode::All => {
+-                let mut successful_modules = 0;
+-                for result in rx {
+-                    if result.is_ok() {
+-                        successful_modules += 1;
+-                        if successful_modules == input.modules.len() {
+-                            un_hide_input().unwrap();
+-                            return PAM_SUCCESS;
++        }
++        drop(tx);
++
++        let mut completed = 0;
++        let mut succeeded = 0;
++        loop {
++            match rx.recv() {
++                Ok(Event::WorkerMessage { worker_id, message }) => match message {
++                    WorkerMessage::PromptBlind {
++                        request_id,
++                        message,
++                    } => {
++                        let response = parent_prompt(&conv, &workers, worker_id, request_id, &message);
++                        if let Some(worker) = workers.iter().find(|worker| worker.id == worker_id) {
++                            let reply = WorkerReply {
++                                request_id,
++                                response,
++                            };
++                            let _ = write_worker_reply(worker, &reply);
++                        }
++                    }
++                    WorkerMessage::Info { message } => {
++                        parent_message(&conv, &workers, worker_id, &message, false);
++                    }
++                    WorkerMessage::Error { message } => {
++                        parent_message(&conv, &workers, worker_id, &message, true);
++                    }
++                    WorkerMessage::Result { success } => {
++                        if let Some(worker) = workers.iter_mut().find(|worker| worker.id == worker_id) {
++                            if !worker.complete {
++                                worker.complete = true;
++                                completed += 1;
++                                if success {
++                                    succeeded += 1;
++                                }
++                            }
++                        }
++
++                        match mode {
++                            Mode::One if success => {
++                                stop_workers(&mut workers);
++                                return PAM_SUCCESS;
++                            }
++                            Mode::One if completed == workers.len() => {
++                                stop_workers(&mut workers);
++                                return PAM_AUTH_ERR;
++                            }
++                            Mode::All if !success => {
++                                stop_workers(&mut workers);
++                                return PAM_AUTH_ERR;
++                            }
++                            Mode::All if succeeded == workers.len() => {
++                                stop_workers(&mut workers);
++                                return PAM_SUCCESS;
++                            }
++                            _ => {}
++                        }
++                    }
++                },
++                Ok(Event::WorkerClosed { worker_id }) => {
++                    if let Some(worker) = workers.iter_mut().find(|worker| worker.id == worker_id) {
++                        if !worker.complete {
++                            worker.complete = true;
++                            completed += 1;
++                            if matches!(mode, Mode::One) && completed == workers.len() {
++                                stop_workers(&mut workers);
++                                return PAM_AUTH_ERR;
++                            }
++                            if matches!(mode, Mode::All) {
++                                stop_workers(&mut workers);
++                                return PAM_AUTH_ERR;
++                            }
+                         }
+-                    } else {
+-                        return PAM_AUTH_ERR;
+                     }
+                 }
+-                PAM_AUTH_ERR
++                Err(_) => {
++                    stop_workers(&mut workers);
++                    return PAM_AUTH_ERR;
++                }
+             }
+         }
+     }
+ }
++
++fn spawn_worker(
++    id: usize,
++    service: String,
++    display_name: String,
++    worker_path: &str,
++    user: &str,
++    event_tx: crossbeam_channel::Sender<Event>,
++) -> Result<Worker, ()> {
++    let mut command = Command::new(worker_path);
++    command
++        .args([service.as_str(), user, display_name.as_str()])
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::null())
++        .process_group(0);
++
++    let mut child = command.spawn().map_err(|_| ())?;
++    let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or(())?));
++    let stdout = child.stdout.take().ok_or(())?;
++    let reader_tx = event_tx;
++    let reader = thread::spawn(move || {
++        for line in BufReader::new(stdout).lines() {
++            let Ok(line) = line else { break };
++            let Ok(message) = serde_json::from_str::<WorkerMessage>(&line) else {
++                break;
++            };
++            if reader_tx
++                .send(Event::WorkerMessage {
++                    worker_id: id,
++                    message,
++                })
++                .is_err()
++            {
++                return;
++            }
++        }
++        let _ = reader_tx.send(Event::WorkerClosed { worker_id: id });
++    });
++
++    Ok(Worker {
++        id,
++        display_name,
++        child,
++        stdin,
++        reader: Some(reader),
++        complete: false,
++    })
++}
++
++fn parent_prompt(
++    conv: &Conv<'static>,
++    workers: &[Worker],
++    worker_id: usize,
++    _request_id: u64,
++    message: &str,
++) -> Option<Vec<u8>> {
++    use pam_bindings::constants::PAM_PROMPT_ECHO_OFF;
++
++    let display_name = workers
++        .iter()
++        .find(|worker| worker.id == worker_id)
++        .map(|worker| worker.display_name.as_str())
++        .unwrap_or("Authentication");
++    conv.send(PAM_PROMPT_ECHO_OFF, &format!("[{display_name}] {message}"))
++        .ok()
++        .flatten()
++        .map(|response| response.as_bytes().to_vec())
++}
++
++fn parent_message(conv: &Conv<'static>, workers: &[Worker], worker_id: usize, message: &str, error: bool) {
++    use pam_bindings::constants::{PAM_ERROR_MSG, PAM_TEXT_INFO};
++
++    let display_name = workers
++        .iter()
++        .find(|worker| worker.id == worker_id)
++        .map(|worker| worker.display_name.as_str())
++        .unwrap_or("Authentication");
++    let style = if error { PAM_ERROR_MSG } else { PAM_TEXT_INFO };
++    let _ = conv.send(style, &format!("[{display_name}] {message}"));
++}
++
++fn write_worker_reply(worker: &Worker, reply: &WorkerReply) -> Result<(), ()> {
++    let mut stdin = worker.stdin.lock().map_err(|_| ())?;
++    serde_json::to_writer(&mut *stdin, reply).map_err(|_| ())?;
++    stdin.write_all(b"\n").map_err(|_| ())?;
++    stdin.flush().map_err(|_| ())
++}
++
++fn stop_workers(workers: &mut [Worker]) {
++    for worker in workers.iter_mut().filter(|worker| !worker.complete) {
++        let process_group = -(worker.child.id() as i32);
++        unsafe {
++            libc::kill(process_group, libc::SIGKILL);
++        }
++        let _ = worker.child.kill();
++    }
++
++    for worker in workers.iter_mut() {
++        let _ = worker.child.wait();
++        if let Some(reader) = worker.reader.take() {
++            let _ = reader.join();
++        }
++    }
++}
+diff --git a/src/worker_protocol.rs b/src/worker_protocol.rs
+new file mode 100644
+index 0000000..0d99a01
+--- /dev/null
++++ b/src/worker_protocol.rs
+@@ -0,0 +1,16 @@
++use serde::{Deserialize, Serialize};
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(tag = "kind", rename_all = "snake_case")]
++pub enum WorkerMessage {
++    PromptBlind { request_id: u64, message: String },
++    Info { message: String },
++    Error { message: String },
++    Result { success: bool },
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++pub struct WorkerReply {
++    pub request_id: u64,
++    pub response: Option<Vec<u8>>,
++}

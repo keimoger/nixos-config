@@ -48,6 +48,7 @@
   imports = [
     ./sensors.nix
     ./touchpad.nix
+    ./touch-wake.nix
     ./rotation-lock.nix
     ./gpu.nix
     ./biometrics.nix

@@ -31,15 +31,71 @@
 { pkgs, ... }:
 let
   ish = import ./ish-sensor-scripts.nix { inherit pkgs; };
+  ishResumeRecovery = pkgs.writeShellScript "ish-sensor-resume-recovery" ''
+    ${ish.ishSuspend}
+    ${ish.ishResume}
+  '';
+  displayResumeWake = pkgs.writeShellScript "display-resume-wake" ''
+    set +e
+    kscreen_doctor=${pkgs.kdePackages.libkscreen}/bin/kscreen-doctor
+    grep=${pkgs.gnugrep}/bin/grep
+    timeout=${pkgs.coreutils}/bin/timeout
+
+    # KWin can briefly lose all DRM outputs while restoring from hibernate.
+    # Wait up to 10 seconds for the internal panel to reappear, then explicitly
+    # turn DPMS on so the already-active lock screen is visible without input.
+    for attempt in $(${pkgs.coreutils}/bin/seq 1 20); do
+      outputs=$("$timeout" 2 "$kscreen_doctor" -o 2>/dev/null)
+      panel=$(printf '%s\n' "$outputs" | "$grep" -A8 'eDP-1')
+      if printf '%s\n' "$panel" | "$grep" -q 'connected' \
+        && printf '%s\n' "$panel" | "$grep" -q 'Panel'; then
+        if "$timeout" 3 "$kscreen_doctor" --dpms on; then
+          echo "Requested DPMS on after resume"
+          exit 0
+        fi
+      fi
+      ${pkgs.coreutils}/bin/sleep 0.5
+    done
+
+    echo "Internal panel did not become available for DPMS recovery"
+    exit 0
+  '';
 in
 {
   powerManagement.resumeCommands = ''
-    ${ish.ishSuspend}
-    ${ish.ishResume}
-    # The ISH reload recreates and can renumber the IIO attention nodes.
-    # Restart the per-user monitor so it starts with fresh file paths and
-    # does not retain descriptors from before suspend.
-    ${pkgs.systemd}/bin/systemctl --machine=keimoger@.host --user restart presence-screen.service
+    # The ACPI power-button device can remain present but stop emitting
+    # events after hibernation. Rebind just that device; leave the lid
+    # switch (PNP0C0D:00) untouched.
+    if [ -e /sys/bus/platform/drivers/acpi-button/LNXPWRBN:00 ]; then
+      if echo LNXPWRBN:00 > /sys/bus/platform/drivers/acpi-button/unbind; then
+        sleep 1
+        echo LNXPWRBN:00 > /sys/bus/platform/drivers/acpi-button/bind || true
+      fi
+    fi
+
+    # Tearing down and rebuilding the sensor hub can block for tens of
+    # seconds after resume. Run it separately so it does not hold the
+    # sleep target transition (and display wake-up) open.
+    ${pkgs.systemd}/bin/systemd-run \
+      --unit=ish-sensor-resume-recovery-$(${pkgs.coreutils}/bin/date +%s%N) \
+      --collect \
+      --no-block \
+      ${ishResumeRecovery} || true
+
+    # The user's Wayland manager is frozen while systemd-sleep runs its
+    # resume hook. Schedule a system-manager timer so the user manager is
+    # thawed before asking KScreen to wake the panel.
+    ${pkgs.systemd}/bin/systemd-run \
+      --unit=display-resume-wake-delay-$(${pkgs.coreutils}/bin/date +%s%N) \
+      --on-active=2s \
+      --collect \
+      --no-block \
+      ${pkgs.systemd}/bin/systemd-run \
+        --machine=keimoger@.host \
+        --user \
+        --wait \
+        --pipe \
+        ${displayResumeWake} || true
   '';
 
   # Scoped precisely to these two exact, content-addressed script

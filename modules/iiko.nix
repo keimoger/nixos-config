@@ -55,8 +55,21 @@
 { pkgs, ... }:
 let
   wine32 = pkgs.wine;
-  winePrefix = "/home/keimoger/.local/share/wine-iiko-backoffice";
-  backOfficeExe = "C:\\\\Program Files\\\\iiko\\\\iikoRMS\\\\Office\\\\BackOffice.exe";
+  # Keep Wine's ordinary mouse and keyboard input. Let XWayland emulate
+  # clicks for older WinForms controls instead of selecting XI2 touch.
+  iikoXi = pkgs.pkgsi686Linux.libxi.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace src/XISelEv.c --replace-fail \
+        'memcpy(buff, current->mask, current->mask_len);' \
+        'memcpy(buff, current->mask, current->mask_len);
+         if (current->mask_len >= XIMaskLen(XI_TouchEnd)) {
+             XIClearMask(buff, XI_TouchBegin);
+             XIClearMask(buff, XI_TouchUpdate);
+             XIClearMask(buff, XI_TouchEnd);
+         }'
+    '';
+  });
+  winePrefix = "$HOME/.local/share/wine-iiko-9.8";
 
   iikoBackofficeInstall = pkgs.writeShellApplication {
     name = "iiko-backoffice-install";
@@ -68,7 +81,7 @@ let
       pkgs.unrar-free
     ];
     text = ''
-      installer="''${1:-$HOME/Downloads/Setup.RMS.BackOffice.exe}"
+      installer="''${1:-$HOME/Downloads/iiko_9.8.1146.0_RMS_BackOffice.exe}"
       if [ ! -f "$installer" ]; then
         echo "iiko installer not found at: $installer" >&2
         echo "Usage: iiko-backoffice-install [/path/to/Setup.RMS.BackOffice.exe]" >&2
@@ -77,6 +90,8 @@ let
 
       export WINEARCH=win32
       export WINEPREFIX="${winePrefix}"
+      unset WAYLAND_DISPLAY
+      export WINEDLLOVERRIDES="winemenubuilder.exe=d"
       mkdir -p "$WINEPREFIX"
 
       echo "==> Initializing win32 Wine prefix at $WINEPREFIX"
@@ -104,41 +119,8 @@ let
       wine reg.exe add "HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes" /v "Segoe UI Light" /d "Tahoma" /f
       wine reg.exe add "HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes" /v "Segoe UI Semibold" /d "Tahoma" /f
 
-      # This laptop's display runs at 125% scale (KWin's [Xwayland]
-      # Scale=1.25). Routed through the default X11/XWayland driver, all
-      # of Wine's rendering is bitmap-upscaled by that same 1.25x as one
-      # blanket compositor-level stretch -- inherently soft, confirmed
-      # live via screenshots (fonts stayed blurry even after the fix
-      # above landed correct Tahoma; trying to compensate by also
-      # raising Wine's own LogPixels just doubled the stretch and made
-      # it worse, not better). Wine's native Wayland driver instead
-      # renders as a real Wayland client that participates in the
-      # compositor's actual fractional-scale protocol directly, with no
-      # bitmap stretch at all -- confirmed crisp live. "wayland,x11"
-      # (rather than "x11,wayland") makes Wine prefer it unconditionally,
-      # so this also covers the Start Menu shortcuts BackOffice's own
-      # installer creates (winemenubuilder-generated .desktop entries
-      # under ~/.local/share/applications/wine/, which call bare `wine`
-      # with no DISPLAY-unset trick) -- not just the iiko-backoffice
-      # wrapper below.
-      #
-      # Trade-off, not a free win: the Wayland driver is still
-      # experimental, and its popup/grab handling has a real, currently
-      # unresolved bug -- DevExpress's dropdown/combo popups open and
-      # immediately close again. Wrapping the app in Wine's "virtual
-      # desktop" mode fixes that specific bug under XWayland (forces
-      # Wine to draw popups as internally-managed child bitmap regions
-      # instead of separate compositor-level surfaces, sidestepping
-      # whatever XWayland-specific compositing quirk caused the earlier,
-      # different transparent-dropdown symptom) but does NOT fix it under
-      # the Wayland driver -- confirmed live, both plain and
-      # virtual-desktop-wrapped native-Wayland launches show the same
-      # open-then-instantly-close behavior. So it's crisp text with
-      # broken dropdowns (this) or working dropdowns with blurry text
-      # (XWayland + virtual desktop) -- no combination tried gets both.
-      # Chosen crisp-but-broken-menus per explicit preference.
-      echo "==> Preferring Wine's native Wayland driver over XWayland (crisp text on this HiDPI display; trade-off is broken dropdown popups, see comment above)"
-      wine reg.exe add "HKCU\Software\Wine\Drivers" /v Graphics /d wayland,x11 /f
+      # Native Wayland drops focus on DevExpress popups.
+      wine reg.exe add "HKCU\Software\Wine\Drivers" /v Graphics /d x11 /f
 
       cache_root="$WINEPREFIX/drive_c/ProgramData/Package Cache"
       msi=""
@@ -186,7 +168,23 @@ let
     text = ''
       export WINEARCH=win32
       export WINEPREFIX="${winePrefix}"
-      exec wine "${backOfficeExe}" "$@"
+      if [[ "''${1:-}" == --legacy ]]; then
+        export WINEPREFIX="$HOME/.local/share/wine-iiko-backoffice"
+        shift
+      fi
+      # Use XWayland for both the regular window and the fallback desktop.
+      unset WAYLAND_DISPLAY
+      export WINEDLLOVERRIDES="winemenubuilder.exe=d"
+      export WINEDEBUG=-all
+      if [[ "''${IIKO_TOUCH:-mouse}" == mouse ]]; then
+        export LD_LIBRARY_PATH="${iikoXi}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      fi
+      cd "$WINEPREFIX/drive_c/Program Files/iiko/iikoRMS/Office"
+      if [[ "''${1:-}" == --desktop ]]; then
+        shift
+        exec wine explorer "/desktop=iiko,''${IIKO_SIZE:-1600x1000}" BackOffice.exe "$@"
+      fi
+      exec wine BackOffice.exe "$@"
     '';
   };
 
@@ -194,7 +192,7 @@ let
     name = "iiko-backoffice";
     desktopName = "iiko BackOffice";
     exec = "${iikoBackoffice}/bin/iiko-backoffice";
-    icon = "wine";
+    icon = "3C1B_BackOffice.0";
     categories = [ "Office" ];
   };
 in
@@ -203,18 +201,5 @@ in
     iikoBackofficeInstall
     iikoBackoffice
     iikoBackofficeDesktopItem
-
-    # BackOffice's own MSI creates real Windows Start Menu shortcuts,
-    # which winemenubuilder.exe mirrors into ~/.local/share/applications/
-    # wine/Programs/iiko/RMS/*.desktop (iikoOffice, iikoRMS Release Notes,
-    # iikoRMS Help -- more, and more naturally named, than the single
-    # wrapper entry above). Their Exec= lines call bare `wine`, resolved
-    # via PATH rather than any absolute store path -- confirmed live via
-    # journalctl: launching them from Plasma's app launcher failed with
-    # "Main process exited, code=exited, status=127/n/a" (command not
-    # found), since only the wrapped iiko-backoffice/-install scripts
-    # were on PATH, never plain `wine` itself. Adding it here is what
-    # those auto-generated entries actually need.
-    wine32
   ];
 }

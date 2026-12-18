@@ -4,12 +4,15 @@ Declarative configuration for `keibook`, an HP OmniBook Ultra Flip
 14-fh0013dx, using nixos-unstable, Plasma 6 on Wayland, Home Manager,
 and plasma-manager. Dependency revisions are recorded in `flake.lock`.
 
+See [the rebuild and recovery checklist](RECOVERY.md) for the live-system audit,
+manual setup, and touch-to-wake diagnostics.
+
 ## Layout
 
 - `flake.nix`: inputs and the `nixosConfigurations.keibook` output.
 - `configuration.nix`: module imports, filesystem scrubbing, and state version.
 - `hardware-configuration.nix`: filesystem UUIDs and generated hardware settings.
-- `modules/boot.nix`: Lanzaboote Secure Boot, build resources, zram, and hibernation.
+- `modules/boot.nix`: Limine Secure Boot, build resources, zram, and hibernation.
 - `modules/desktop.nix` and `modules/home-manager.nix`: desktop and user settings.
 - `modules/users.nix`: account, applications, and input-device permissions.
 - `modules/plover.nix`: Plover and custom plugins.
@@ -50,13 +53,13 @@ nu build-nix.nu heavy
 `local` explicitly disables distributed builders. `remote` builds the whole
 system on the builder and copies it back before activation. `heavy` offloads
 selected patched packages, then builds the remaining system locally.
-Run the helper from this directory. Ordinary rebuild commands still use the
+From elsewhere, use `nu ~/nix-config/build-nix.nu local`. Ordinary rebuild commands still use the
 distributed builder configured in `modules/remote-builder.nix`.
 
-The helper and module currently use `builder@192.168.8.16`, port 2222.
-The module uses `/home/keimoger/.ssh/nix-remote-builder`; the helper uses your
-SSH client configuration/agent. The LAN address needs a reachable LAN route;
-Tailscale alone does not provide that route without subnet routing.
+The helper targets `keimoger@gaming.gsp` on port 2222. Nix also knows
+`builder@192.168.8.16` on port 2222. The daemon uses
+`/home/keimoger/.ssh/nix-remote-builder`. The helper uses the caller's SSH
+configuration. See [recovery](RECOVERY.md) for the prerequisites.
 
 ## Reproducibility and recovery
 
@@ -76,7 +79,7 @@ is configured for `/`, avoiding duplicate scans of the same filesystem.
 Scrubbing checks integrity; it is not a backup or a snapshot policy.
 Off-device backups and automatic snapshots are intentionally deferred for now.
 
-Lanzaboote retains three boot-menu generations. To recover from a bad system
+Limine retains three boot-menu generations. To recover from a bad system
 update, select an older generation at boot, or use:
 
 ```sh

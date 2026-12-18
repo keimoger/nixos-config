@@ -3,20 +3,7 @@
 # so built from source here.
 #   https://github.com/archisman-panigrahi/vboard
 #
-# NOTE: this derivation is untested — I don't have a NixOS sandbox to
-# build it in. Treat it as a solid starting point, not a guaranteed
-# drop-in.
-#
-# After installing, run this ONCE as your normal user (not root) to
-# register vboard's KWin window rule (skip-taskbar, keep-above, etc.)
-# — this writes to your own ~/.config, which the Nix build sandbox
-# can't and shouldn't touch:
-#
-#   bash /run/current-system/sw/share/vboard/scripts/install-kwin-rule.sh
-#
-# (or find the exact store path with:
-#   find /nix/store -maxdepth 1 -iname 'vboard-*' 2>/dev/null
-# and run the script from .../share/vboard/scripts/ inside it)
+# Home Manager restores the keep-above rule in kwinrulesrc.
 #
 # vboard's own uinput setup script is skipped entirely — you already
 # have equivalent permissions via modules/users.nix

@@ -71,10 +71,15 @@
     { device = "/dev/disk/by-uuid/e77618dc-1791-4723-bd7e-292617b45362"; }
   ];
 
-  # Points systemd-hibernate-resume (boot.initrd.systemd.enable above)
-  # at the hibernation swap partition, so a resume image left there by
-  # a previous hibernate is found and restored on the next boot.
+  # Points systemd-hibernate-resume at the hibernation swap partition, so
+  # a resume image left there by a previous hibernate is found and restored.
   boot.resumeDevice = "/dev/disk/by-uuid/e77618dc-1791-4723-bd7e-292617b45362";
+
+  # Firmware-assisted platform hibernation failed to power off on the latest
+  # test, requiring a hard reset. Use direct shutdown after saving the image;
+  # this is slower to resume because Limine and the initrd must load first.
+  # The resume hook resets the ACPI power-button device after image restore.
+  systemd.sleep.settings.Sleep.HibernateMode = "shutdown";
 
   # Limine provides a graphical boot menu while retaining Secure Boot.
   # Lanzaboote is disabled here; its old signed systemd-boot installation
@@ -115,8 +120,8 @@
     };
   };
 
-  # Keep the menu visible briefly without making every boot interactive.
-  boot.loader.timeout = 5;
+  # Keep the menu visible briefly without ingmaking every boot interactive.
+  boot.loader.timeout = 30;
   boot.loader.efi.canTouchEfiVariables = true;
 
   boot.lanzaboote = {
@@ -125,22 +130,29 @@
     configurationLimit = 3;
   };
 
-  boot.initrd.systemd.enable = true;
-  # Load Intel Xe in the initramfs so KMS is ready before Plymouth starts.
-  # Without early KMS, simpledrm is replaced only during normal userspace
-  # startup, which is why the splash was visible on shutdown but not boot.
-  boot.initrd.kernelModules = [ "xe" ];
-  # Keep kernel messages, including firmware ACPI chatter, off the visible
-  # console while Plymouth owns the screen.  This also overrides NixOS's
-  # default generated loglevel=4 parameter (which otherwise comes later on
-  # the command line and wins over a manually listed loglevel=0).
+  # Load the MEI GSC proxy provider before Xe in the initramfs. Xe waits up
+  # to 20 seconds for this component during graphics initialization; loading
+  # Xe first can leave resume sitting on a black screen until that wait ends.
+  # Xe still loads in the initramfs so KMS is ready before Plymouth starts.
+  boot.initrd.kernelModules = [
+    "mei"
+    "mei_me"
+    "mei_gsc_proxy"
+    "xe"
+  ];
+  # Keep kernel messages quiet so Plymouth can show the boot splash cleanly.
   boot.consoleLogLevel = 0;
   boot.kernelParams = [
     "quiet"
     "splash"
     "rd.systemd.show_status=false"
     "systemd.show_status=false"
+    "rd.udev.log_level=0"
     "udev.log_level=0"
+    # Diagnostic speed test: skip image compression. The resume swap is
+    # 16 GiB, comfortably larger than the roughly 6 GiB snapshot. Compare
+    # hibernate-to-poweroff time against LZ4; revert if it is slower.
+    "hibernate=nocompress"
   ];
 
   boot.plymouth = {

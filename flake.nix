@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "git+https://github.com/NixOS/nixpkgs?ref=nixos-unstable";
+    pam-any-src = {
+      url = "github:ChocolateLoverRaj/pam-any/c40da14f3da083bb6d3de6951ecb8a76e5972c83";
+      flake = false;
+    };
     plover-flake = {
       url = "git+https://github.com/dnaq/plover-flake";
       inputs.nixpkgs.follows = "nixpkgs";

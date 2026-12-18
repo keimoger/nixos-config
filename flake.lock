@@ -77,11 +77,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1790185690,
-        "narHash": "sha256-xJ+X4hBtOcAFGBOe5nAMyMUeF9foJBmIOu3NjBqBycU=",
+        "lastModified": 1794890597,
+        "narHash": "sha256-lME2lHoDHAaSHP3/okgiVoJ0icVEvsQH8LeU3We7tcc=",
         "ref": "nixos-unstable",
-        "rev": "4975466d324710c576dc11ad614684e6bd8cad8e",
-        "revCount": 1078696,
+        "rev": "04906337b6d53e8bb0eaf0470ae9f070a4d4eb55",
+        "revCount": 1122823,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs"
       },
@@ -104,6 +104,23 @@
         "owner": "nixos",
         "ref": "nixpkgs-unstable",
         "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "pam-any-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1779605089,
+        "narHash": "sha256-Wh/CXA4w8iNJAe73H3miLg7z0Px72tgNwFs9oZdrmuM=",
+        "owner": "ChocolateLoverRaj",
+        "repo": "pam-any",
+        "rev": "c40da14f3da083bb6d3de6951ecb8a76e5972c83",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ChocolateLoverRaj",
+        "repo": "pam-any",
+        "rev": "c40da14f3da083bb6d3de6951ecb8a76e5972c83",
         "type": "github"
       }
     },
@@ -273,6 +290,7 @@
         "home-manager": "home-manager",
         "lanzaboote": "lanzaboote",
         "nixpkgs": "nixpkgs",
+        "pam-any-src": "pam-any-src",
         "plasma-manager": "plasma-manager",
         "plover-altcase": "plover-altcase",
         "plover-flake": "plover-flake",

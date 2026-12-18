@@ -83,13 +83,6 @@ in
 
   services.displayManager.defaultSession = "plasma";
 
-  # kwin-x11 is a direct, unconditional environment.systemPackages
-  # entry from the plasma6 module itself (confirmed via nix why-depends
-  # — nixos-system.drv -> system-path.drv -> kwin-x11.drv, 2 hops,
-  # nothing transitively forcing it in). services.xserver.enable=false
-  # doesn't touch it; this is the only thing that does.
-  environment.plasma6.excludePackages = [ pkgs.kdePackages.kwin-x11 ];
-
   # GPU-specific acceleration packages (Arc 140V / Lunar Lake) live in
   # modules/omnibook/gpu.nix instead of here -- hardware.graphics.enable
   # itself stays here since it's the generic "turn graphics acceleration
